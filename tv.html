@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:Arial,Helvetica,sans-serif}
+#s{width:100%;height:100%}
+#s img,#s video,#s iframe,#s>div{width:100%;height:100%;border:0;object-fit:contain;background:#000}
+.radio{display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;background:radial-gradient(circle,#2a1f4a,#07050f)!important}
+.radio b{font-size:72px;letter-spacing:2px}.radio span{font-size:34px;opacity:.7;margin-top:18px}
+.radio i{display:block;width:280px;height:10px;margin-top:40px;background:linear-gradient(90deg,#8a5cff,#ff5ca8);animation:p 1.2s ease-in-out infinite alternate;border-radius:6px}
+@keyframes p{from{transform:scaleX(.3)}to{transform:scaleX(1)}}
+</style></head>
+<body><div id="s"></div>
+<script src="https://player.twitch.tv/js/embed/v1.js"></script>
+<script>
+// Écran de télé (DUI). Lecture synchronisée : position = maintenant (heure réseau) - start, ou `paused` (position figée).
+// YouTube (API iframe), Twitch (direct, vidéo, clip), vidéo / audio (Discord, fivemanage…), image, page (jeu).
+const s = document.getElementById('s');
+let kind = null, yt = null, tw = null, media = null, volume = 0.5, skew = 0, st = { start: 0, paused: null };
+function clear(){ s.innerHTML=''; yt=null; tw=null; media=null; kind=null; }
+function pos(){ if (st.paused != null) return st.paused; return Math.max(0, (Date.now() + skew) / 1000 - (st.start || 0)); }
+function ytCmd(func, args){ if (yt && yt.contentWindow) yt.contentWindow.postMessage(JSON.stringify({event:'command',func:func,args:args||[]}),'*'); }
+function applyVolume(){
+  if (kind==='youtube') ytCmd('setVolume',[Math.round(volume*100)]);
+  if ((kind==='twitch'||kind==='twitchvod') && tw && tw.setVolume) { try { tw.setMuted(false); tw.setVolume(volume); } catch(e){} }
+  if (media) media.volume = volume;
+}
+function applySync(){
+  const t = pos();
+  if (kind==='youtube'){ ytCmd('seekTo',[t,true]); ytCmd(st.paused!=null?'pauseVideo':'playVideo'); }
+  else if (kind==='twitchvod' && tw){ try { tw.seek(t); st.paused!=null ? tw.pause() : tw.play(); } catch(e){} }
+  else if (kind==='video' && media){
+    if (media.duration && isFinite(media.duration)) media.currentTime = t % media.duration; else media.currentTime = t;
+    st.paused!=null ? media.pause() : media.play().catch(()=>{});
+  }
+}
+function play(m){
+  clear(); kind = m.kind;
+  if (m.kind==='youtube'){
+    // YouTube exige un « referrer » (sinon Error 153) : politique explicite + origine de la page
+    yt = document.createElement('iframe'); yt.allow='autoplay; encrypted-media';
+    yt.referrerPolicy='strict-origin-when-cross-origin';
+    yt.src='https://www.youtube-nocookie.com/embed/'+encodeURIComponent(m.id)+'?autoplay=1&controls=0&enablejsapi=1&rel=0&playsinline=1'
+      +'&origin='+encodeURIComponent(location.origin)+'&start='+Math.floor(pos());
+    ytOk=false;
+    const id=m.id, myYt=yt;
+    yt.onload=()=>{
+      try { yt.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*'); } catch(e){}
+      setTimeout(()=>{ applyVolume(); applySync(); },1500);
+    };
+    // lecteur intégré refusé (Error 153…) : l'écran ouvre la page de la vidéo elle-même
+    setTimeout(()=>{ if (yt===myYt && !ytOk) location.href='https://www.youtube.com/watch?v='+encodeURIComponent(id)+'&t='+Math.floor(pos())+'s'; }, 9000);
+    s.appendChild(yt);
+  } else if (m.kind==='twitch' || m.kind==='twitchvod'){
+    const d=document.createElement('div'); d.id='tw'; s.appendChild(d);
+    if (window.Twitch){
+      const opt={width:'100%',height:'100%',parent:[location.hostname],autoplay:true,muted:false};
+      if (m.kind==='twitch') opt.channel=m.channel; else opt.video='v'+m.id;
+      tw = new Twitch.Player('tw',opt);
+      tw.addEventListener(Twitch.Player.READY, ()=>{ applyVolume(); if (kind==='twitchvod') setTimeout(applySync,1000); });
+    }
+  } else if (m.kind==='twitchclip'){
+    const f=document.createElement('iframe'); f.allow='autoplay';
+    f.src='https://clips.twitch.tv/embed?clip='+encodeURIComponent(m.id)+'&parent='+location.hostname+'&autoplay=true';
+    s.appendChild(f);
+  } else if (m.kind==='video'){
+    media=document.createElement('video'); media.src=m.url; media.autoplay=true; media.loop=true; media.volume=volume;
+    media.addEventListener('loadedmetadata', applySync);
+    s.appendChild(media);
+  } else if (m.kind==='radio'){
+    const d=document.createElement('div'); d.className='radio';
+    d.innerHTML='<b></b><span>EN ÉCOUTE</span><i></i>'; d.querySelector('b').textContent=m.label||'Radio';
+    s.appendChild(d);
+    media=new Audio(m.url); media.volume=volume; media.play().catch(()=>{});
+  } else if (m.kind==='page'){
+    const f=document.createElement('iframe'); f.src=m.url; s.appendChild(f);
+  } else {
+    const i=document.createElement('img'); i.src=m.url; s.appendChild(i);
+  }
+}
+let ytOk=false;
+window.addEventListener('message',e=>{
+  let d=e.data; if (typeof d==='string'){ try{ d=JSON.parse(d); }catch(_){ return; } }
+  // messages du lecteur YouTube : prêt / en lecture = tout va bien ; erreur = page de la vidéo
+  if (d && typeof d.event==='string' && /youtube/.test(e.origin||'')){
+    if (d.event==='onReady' || (d.event==='infoDelivery' && d.info && d.info.playerState!=null && d.info.playerState>=0)) ytOk=true;
+    if (d.event==='onError' && kind==='youtube' && !ytOk){ const t=Math.floor(pos()); const m=(yt&&yt.src||'').match(/embed\/([^?]+)/); if (m) location.href='https://www.youtube.com/watch?v='+m[1]+'&t='+t+'s'; }
+    return;
+  }
+  if (!d||!d.type) return;
+  if (d.now) skew = d.now * 1000 - Date.now();
+  if (d.type==='play'){ st = { start: d.media.start || 0, paused: d.media.paused != null ? d.media.paused : null }; play(d.media); }
+  else if (d.type==='sync'){ st = { start: d.start || 0, paused: d.paused != null ? d.paused : null }; applySync(); }
+  else if (d.type==='volume'){ volume=Math.max(0,Math.min(1,+d.value||0)); applyVolume(); }
+  else if (d.type==='stop') { if (media) media.pause(); clear(); }
+});
+</script></body></html>
