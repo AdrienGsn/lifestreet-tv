@@ -4,6 +4,10 @@
 html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:Arial,Helvetica,sans-serif}
 #s{width:100%;height:100%}
 #s img,#s video,#s iframe,#s>div{width:100%;height:100%;border:0;object-fit:contain;background:#000}
+/* lecteurs en ligne : agrandis et recadrés pour cacher titre, logo et boutons du lecteur (on ne voit que la vidéo) */
+#s iframe.crop{position:absolute;left:-6%;top:-12%;width:112%;height:124%;pointer-events:none}
+#s{position:relative;overflow:hidden}
+.off{display:flex;align-items:center;justify-content:center;color:#777;font-size:40px;letter-spacing:2px}
 .radio{display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;background:radial-gradient(circle,#2a1f4a,#07050f)!important}
 .radio b{font-size:72px;letter-spacing:2px}.radio span{font-size:34px;opacity:.7;margin-top:18px}
 .radio i{display:block;width:280px;height:10px;margin-top:40px;background:linear-gradient(90deg,#8a5cff,#ff5ca8);animation:p 1.2s ease-in-out infinite alternate;border-radius:6px}
@@ -35,31 +39,37 @@ function applySync(){
 }
 function play(m){
   clear(); kind = m.kind;
-  if (m.kind==='youtube'){
+  if (m.kind==='youtube' && m.frontend){
+    // YouTube via Invidious (sans pub, sans logo) : la vidéo seule, en grand
+    const f=document.createElement('iframe'); f.className='crop'; f.allow='autoplay; encrypted-media';
+    f.src=String(m.frontend).replace(/\/$/,'')+'/embed/'+encodeURIComponent(m.id)+'?autoplay=1&controls=0&local=true&t='+Math.floor(pos());
+    s.appendChild(f);
+  } else if (m.kind==='youtube'){
     // YouTube exige un « referrer » (sinon Error 153) : politique explicite + origine de la page
-    yt = document.createElement('iframe'); yt.allow='autoplay; encrypted-media';
+    yt = document.createElement('iframe'); yt.className='crop'; yt.allow='autoplay; encrypted-media';
     yt.referrerPolicy='strict-origin-when-cross-origin';
-    yt.src='https://www.youtube-nocookie.com/embed/'+encodeURIComponent(m.id)+'?autoplay=1&controls=0&enablejsapi=1&rel=0&playsinline=1'
+    yt.src='https://www.youtube-nocookie.com/embed/'+encodeURIComponent(m.id)+'?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&modestbranding=1&enablejsapi=1&rel=0&playsinline=1'
       +'&origin='+encodeURIComponent(location.origin)+'&start='+Math.floor(pos());
     ytOk=false;
-    const id=m.id, myYt=yt;
+    const myYt=yt;
     yt.onload=()=>{
       try { yt.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*'); } catch(e){}
       setTimeout(()=>{ applyVolume(); applySync(); },1500);
     };
-    // lecteur intégré refusé (Error 153…) : l'écran ouvre la page de la vidéo elle-même
-    setTimeout(()=>{ if (yt===myYt && !ytOk) location.href='https://www.youtube.com/watch?v='+encodeURIComponent(id)+'&t='+Math.floor(pos())+'s'; }, 9000);
+    // lecteur refusé : écran « indisponible » (JAMAIS la page du site)
+    setTimeout(()=>{ if (yt===myYt && !ytOk) unavailable(); }, 9000);
     s.appendChild(yt);
   } else if (m.kind==='twitch' || m.kind==='twitchvod'){
     const d=document.createElement('div'); d.id='tw'; s.appendChild(d);
     if (window.Twitch){
-      const opt={width:'100%',height:'100%',parent:[location.hostname],autoplay:true,muted:false};
+      const opt={width:'100%',height:'100%',parent:[location.hostname],autoplay:true,muted:false,controls:false};
       if (m.kind==='twitch') opt.channel=m.channel; else opt.video='v'+m.id;
       tw = new Twitch.Player('tw',opt);
       tw.addEventListener(Twitch.Player.READY, ()=>{ applyVolume(); if (kind==='twitchvod') setTimeout(applySync,1000); });
     }
   } else if (m.kind==='twitchclip'){
     const f=document.createElement('iframe'); f.allow='autoplay';
+    f.className='crop';
     f.src='https://clips.twitch.tv/embed?clip='+encodeURIComponent(m.id)+'&parent='+location.hostname+'&autoplay=true';
     s.appendChild(f);
   } else if (m.kind==='video'){
@@ -71,19 +81,18 @@ function play(m){
     d.innerHTML='<b></b><span>EN ÉCOUTE</span><i></i>'; d.querySelector('b').textContent=m.label||'Radio';
     s.appendChild(d);
     media=new Audio(m.url); media.volume=volume; media.play().catch(()=>{});
-  } else if (m.kind==='page'){
-    const f=document.createElement('iframe'); f.src=m.url; s.appendChild(f);
   } else {
     const i=document.createElement('img'); i.src=m.url; s.appendChild(i);
   }
 }
 let ytOk=false;
+function unavailable(){ clear(); const d=document.createElement('div'); d.className='off'; d.textContent='Vidéo indisponible'; s.appendChild(d); }
 window.addEventListener('message',e=>{
   let d=e.data; if (typeof d==='string'){ try{ d=JSON.parse(d); }catch(_){ return; } }
   // messages du lecteur YouTube : prêt / en lecture = tout va bien ; erreur = page de la vidéo
   if (d && typeof d.event==='string' && /youtube/.test(e.origin||'')){
     if (d.event==='onReady' || (d.event==='infoDelivery' && d.info && d.info.playerState!=null && d.info.playerState>=0)) ytOk=true;
-    if (d.event==='onError' && kind==='youtube' && !ytOk){ const t=Math.floor(pos()); const m=(yt&&yt.src||'').match(/embed\/([^?]+)/); if (m) location.href='https://www.youtube.com/watch?v='+m[1]+'&t='+t+'s'; }
+    if (d.event==='onError' && kind==='youtube' && !ytOk) unavailable();
     return;
   }
   if (!d||!d.type) return;
